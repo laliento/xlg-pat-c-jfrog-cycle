@@ -1,0 +1,11 @@
+repository,containerFolder,imageName,tag,onPremiseUrl,saasUrl
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-auth-service,1.0.0,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-order-processor,2.3.1,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-payment-gateway,4.5.2,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-notification-service,2.1.0,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-invoicing-module,1.2.0,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-api-gateway,3.0.0,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-analytics-engine,2.0.1,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-data-processor,3.5.0,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-worker-service,1.8.0,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
+docker-gcg-init-local,mex-pat-xlg-d-170784,app-scheduler,2.0.0,https://artifactory.onpremise.local,https://company.jfrog.io/artifactory
