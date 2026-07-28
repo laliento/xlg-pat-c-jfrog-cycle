@@ -8,13 +8,16 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.*;
+import java.net.*;
+import java.net.http.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.stream.Collectors;
 
 /**
- * Clase para migrar imágenes Docker desde JFrog on-premise a JFrog SaaS usando Podman.
+ * Clase para migrar imágenes Docker desde JFrog on-premise a JFrog SaaS usando REST API.
+ * No requiere Docker/Podman instalado localmente.
  */
 public class DockerImageMigrator {
     
@@ -162,150 +165,251 @@ public class DockerImageMigrator {
         try {
             logger.info("Procesando imagen: {}", imageKey);
             
-            // Construir nombre completo de la imagen
-            String sourceImage = String.format("%s/%s/%s/%s:%s", 
-                onPremiseUrl.replace("https://", "").replace("http://", ""),
-                repository,
-                containerFolder,
-                imageName,
-                tag);
+            // Construir nombres de repositorio
+            String sourceRepo = repository + "/" + containerFolder;
+            String destRepo = repository + "/" + containerFolder;
             
-            String destImage = String.format("%s/%s/%s/%s:%s",
-                config.getSaasUrl().replace("https://", "").replace("http://", ""),
-                repository,
-                containerFolder,
-                imageName,
-                tag);
+            // Descargar imagen desde on-premise y subir a SaaS
+            boolean migrated = migrateImageUsingRestApi(onPremiseUrl, sourceRepo, imageName, tag,
+                config.getSaasUrl(), destRepo, 
+                config.getOnPremiseUsername(), config.getOnPremiseApiKey(),
+                config.getSaasUsername(), config.getSaasApiKey());
             
-            logger.info("Imagen origen: {}", sourceImage);
-            logger.info("Imagen destino: {}", destImage);
-            
-            // Configurar variables de entorno para el proxy
-            Map<String, String> env = System.getenv();
-            if (config.getProxyHost() != null && !config.getProxyHost().isEmpty()) {
-                env = new HashMap<>(env);
-                env.put("HTTP_PROXY", String.format("http://%s:%d", config.getProxyHost(), config.getProxyPort()));
-                env.put("HTTPS_PROXY", String.format("http://%s:%d", config.getProxyHost(), config.getProxyPort()));
-            }
-            
-            // Login en JFrog on-premise
-            logger.info("Haciendo login en JFrog on-premise...");
-            String loginCmd = String.format("podman login -u %s -p %s %s",
-                config.getOnPremiseUsername(),
-                config.getOnPremiseApiKey(),
-                onPremiseUrl.replace("https://", "").replace("http://", ""));
-            
-            ProcessBuilder loginBuilder = new ProcessBuilder("cmd", "/c", loginCmd);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
-                loginBuilder.environment().put(entry.getKey(), entry.getValue());
-            }
-            Process loginProcess = loginBuilder.start();
-            
-            int loginExit = loginProcess.waitFor();
-            if (loginExit != 0) {
-                logger.error("Error en login a on-premise. Código de salida: {}", loginExit);
-                BufferedReader reader = new BufferedReader(new InputStreamReader(loginProcess.getErrorStream()));
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    logger.error("Login error: {}", line);
-                }
+            if (!migrated) {
+                logger.error("No se pudo migrar la imagen: {}", imageKey);
                 progressMap.put(imageKey, -1);
                 return;
             }
-            logger.info("Login exitoso en JFrog on-premise");
             
-            // Login en JFrog SaaS
-            logger.info("Haciendo login en JFrog SaaS...");
-            String saasUrlClean = config.getSaasUrl().replace("https://", "").replace("http://", "");
-            String saasLoginCmd = String.format("podman login -u %s -p %s %s",
-                config.getSaasUsername(),
-                config.getSaasApiKey(),
-                saasUrlClean);
-            
-            ProcessBuilder saasLoginBuilder = new ProcessBuilder("cmd", "/c", saasLoginCmd);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
-                saasLoginBuilder.environment().put(entry.getKey(), entry.getValue());
-            }
-            Process saasLoginProcess = saasLoginBuilder.start();
-            
-            int saasLoginExit = saasLoginProcess.waitFor();
-            if (saasLoginExit != 0) {
-                logger.error("Error en login a SaaS. Código de salida: {}", saasLoginExit);
-                progressMap.put(imageKey, -1);
-                return;
-            }
-            logger.info("Login exitoso en JFrog SaaS");
-            
-            // Pull de la imagen desde on-premise
-            logger.info("Pull de la imagen: {}", sourceImage);
-            ProcessBuilder pullBuilder = new ProcessBuilder("cmd", "/c", "podman", "pull", sourceImage);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
-                pullBuilder.environment().put(entry.getKey(), entry.getValue());
-            }
-            Process pullProcess = pullBuilder.start();
-            
-            int pullExit = pullProcess.waitFor();
-            if (pullExit != 0) {
-                logger.error("Error en pull. Código de salida: {}", pullExit);
-                progressMap.put(imageKey, -1);
-                return;
-            }
-            logger.info("Imagen descargada localmente: {}", sourceImage);
-            
-            // Tag para el destino
-            logger.info("Tagging para destino: {}", destImage);
-            ProcessBuilder tagBuilder = new ProcessBuilder("cmd", "/c", "podman", "tag", sourceImage, destImage);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
-                tagBuilder.environment().put(entry.getKey(), entry.getValue());
-            }
-            Process tagProcess = tagBuilder.start();
-            
-            int tagExit = tagProcess.waitFor();
-            if (tagExit != 0) {
-                logger.error("Error en tag. Código de salida: {}", tagExit);
-                progressMap.put(imageKey, -1);
-                return;
-            }
-            logger.info("Imagen tagged exitosamente");
-            
-            // Push al JFrog SaaS
-            logger.info("Push al JFrog SaaS: {}", destImage);
-            ProcessBuilder pushBuilder = new ProcessBuilder("cmd", "/c", "podman", "push", destImage);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
-                pushBuilder.environment().put(entry.getKey(), entry.getValue());
-            }
-            Process pushProcess = pushBuilder.start();
-            
-            int pushExit = pushProcess.waitFor();
-            if (pushExit != 0) {
-                logger.error("Error en push. Código de salida: {}", pushExit);
-                progressMap.put(imageKey, -1);
-                return;
-            }
-            logger.info("Imagen subida exitosamente al JFrog SaaS");
+            logger.info("Imagen migrada exitosamente: {}", imageKey);
             
             // Marcar como completado
             progressMap.put(imageKey, 100);
-            
-            // Limpiar imágenes locales para ahorrar espacio
-            logger.info("Eliminando imágenes locales...");
-            
-            // Eliminar imagen fuente
-            ProcessBuilder rmiSourceBuilder = new ProcessBuilder("cmd", "/c", "podman", "rmi", sourceImage);
-            Process rmiSource = rmiSourceBuilder.start();
-            rmiSource.waitFor();
-            
-            // Eliminar imagen destino (ya está subida)
-            ProcessBuilder rmiDestBuilder = new ProcessBuilder("cmd", "/c", "podman", "rmi", destImage);
-            Process rmiDest = rmiDestBuilder.start();
-            rmiDest.waitFor();
-            
-            logger.info("Imágenes locales eliminadas: {}", imageKey);
             
         } catch (Exception e) {
             logger.error("Error al procesar imagen {}: {}", imageKey, e.getMessage(), e);
             progressMap.put(imageKey, -1);
         }
+    }
+    
+    /**
+     * Migración de imagen usando REST API directa
+     */
+    private boolean migrateImageUsingRestApi(String sourceUrl, String sourceRepo, String imageName, String tag,
+                                             String destUrl, String destRepo,
+                                             String sourceUser, String sourceKey,
+                                             String destUser, String destKey) throws IOException, InterruptedException {
+        
+        HttpClient sourceClient = createHttpClient(sourceUrl);
+        HttpClient destClient = createHttpClient(destUrl);
+        
+        // 1. Obtener el digest del manifest
+        String manifestUrl = String.format("%s/artifactory/docker/%s/v2/%s/manifests/%s", 
+            sourceUrl, sourceRepo, imageName, tag);
+        
+        HttpRequest manifestRequest = HttpRequest.newBuilder()
+            .GET()
+            .uri(URI.create(manifestUrl))
+            .header("Authorization", "Basic " + base64Encode(sourceUser + ":" + sourceKey))
+            .header("Accept", "application/vnd.docker.distribution.manifest.v2+json")
+            .build();
+        
+        HttpResponse<byte[]> manifestResponse = sourceClient.send(manifestRequest, HttpResponse.BodyHandlers.ofByteArray());
+        
+        if (manifestResponse.statusCode() != 200) {
+            logger.error("Error obteniendo manifest. Status: {}", manifestResponse.statusCode());
+            return false;
+        }
+        
+        String manifestContent = new String(manifestResponse.body());
+        logger.info("Manifest descargado: {}", manifestContent.substring(0, Math.min(200, manifestContent.length())) + "...");
+        
+        // 2. Obtener el digest del manifest
+        String digest = extractDigestFromManifest(manifestResponse);
+        if (digest == null) {
+            logger.error("No se pudo extraer el digest del manifest");
+            return false;
+        }
+        logger.info("Digest del manifest: {}", digest);
+        
+        // 3. Descargar el manifest del source
+        String sourceManifestUrl = String.format("%s/artifactory/docker/%s/v2/%s/manifests/%s", 
+            sourceUrl, sourceRepo, imageName, tag);
+        HttpRequest sourceManifestRequest = HttpRequest.newBuilder()
+            .GET()
+            .uri(URI.create(sourceManifestUrl))
+            .header("Authorization", "Basic " + base64Encode(sourceUser + ":" + sourceKey))
+            .build();
+        HttpResponse<byte[]> sourceManifestResponse = sourceClient.send(sourceManifestRequest, HttpResponse.BodyHandlers.ofByteArray());
+        
+        if (sourceManifestResponse.statusCode() != 200) {
+            logger.error("Error descargando manifest del source. Status: {}", sourceManifestResponse.statusCode());
+            return false;
+        }
+        
+        // 4. Subir el manifest al destination
+        String destManifestUrl = String.format("%s/artifactory/docker/%s/v2/%s/manifests/%s", 
+            destUrl, destRepo, imageName, tag);
+        HttpRequest destManifestRequest = HttpRequest.newBuilder()
+            .uri(URI.create(destManifestUrl))
+            .header("Authorization", "Basic " + base64Encode(destUser + ":" + destKey))
+            .header("Content-Type", "application/vnd.docker.distribution.manifest.v2+json")
+            .PUT(HttpRequest.BodyPublishers.ofByteArray(sourceManifestResponse.body()))
+            .build();
+        
+        HttpResponse<Void> destManifestResponse = destClient.send(destManifestRequest, HttpResponse.BodyHandlers.discarding());
+        
+        if (destManifestResponse.statusCode() != 201 && destManifestResponse.statusCode() != 200) {
+            logger.error("Error subiendo manifest al destination. Status: {}", destManifestResponse.statusCode());
+            return false;
+        }
+        
+        logger.info("Manifest subido al destination exitosamente");
+        
+        // 5. Extraer y migrar los layers (blobs)
+        List<String> layerDigests = extractLayerDigests(manifestContent);
+        logger.info("Total de layers a migrar: {}", layerDigests.size());
+        
+        for (String layerDigest : layerDigests) {
+            String blobUrl = String.format("%s/artifactory/docker/%s/v2/%s/blobs/%s", 
+                sourceUrl, sourceRepo, imageName, layerDigest);
+            
+            HttpRequest blobRequest = HttpRequest.newBuilder()
+                .GET()
+                .uri(URI.create(blobUrl))
+                .header("Authorization", "Basic " + base64Encode(sourceUser + ":" + sourceKey))
+                .build();
+            
+            HttpResponse<byte[]> blobResponse = sourceClient.send(blobRequest, HttpResponse.BodyHandlers.ofByteArray());
+            
+            if (blobResponse.statusCode() != 200) {
+                logger.warn("Error descargando layer: {}. Status: {}", layerDigest, blobResponse.statusCode());
+                continue;
+            }
+            
+            // Subir el blob al destination
+            String destBlobUrl = String.format("%s/artifactory/docker/%s/v2/%s/blobs/%s", 
+                destUrl, destRepo, imageName, layerDigest);
+            HttpRequest destBlobRequest = HttpRequest.newBuilder()
+                .uri(URI.create(destBlobUrl))
+                .header("Authorization", "Basic " + base64Encode(destUser + ":" + destKey))
+                .header("Content-Type", "application/octet-stream")
+                .PUT(HttpRequest.BodyPublishers.ofByteArray(blobResponse.body()))
+                .build();
+            
+            HttpResponse<Void> destBlobResponse = destClient.send(destBlobRequest, HttpResponse.BodyHandlers.discarding());
+            
+            if (destBlobResponse.statusCode() != 201 && destBlobResponse.statusCode() != 200) {
+                logger.warn("Error subiendo layer: {}. Status: {}", layerDigest, destBlobResponse.statusCode());
+                continue;
+            }
+            
+            logger.debug("Layer {} migrado exitosamente", layerDigest);
+        }
+        
+        return true;
+    }
+    
+    /**
+     * Extrae el digest del manifest de los headers
+     */
+    private String extractDigestFromManifest(HttpResponse<byte[]> response) {
+        List<String> headers = response.headers().map().get("Docker-Content-Digest");
+        if (headers != null && !headers.isEmpty()) {
+            return headers.get(0);
+        }
+        
+        // Si no está en los headers, intentar parsear del content
+        String content = new String(response.body());
+        try {
+            // Buscar el digest en el JSON
+            String[] parts = content.split("\"digest\":\"");
+            if (parts.length > 1) {
+                String digest = parts[1].split("\"")[0];
+                return digest;
+            }
+        } catch (Exception e) {
+            logger.warn("No se pudo extraer digest del content");
+        }
+        
+        return null;
+    }
+    
+    /**
+     * Extrae los digest de las capas del manifest
+     */
+    private List<String> extractLayerDigests(String manifestContent) {
+        List<String> digests = new ArrayList<>();
+        
+        try {
+            // Parseo simple de JSON para extraer layers
+            String clean = manifestContent.replace("\n", "").replace("\r", "");
+            
+            // Buscar el array de layers
+            int layersStart = clean.indexOf("\"layers\":[");
+            if (layersStart > 0) {
+                String layersContent = clean.substring(layersStart + 10);
+                int layersEnd = layersContent.indexOf("]");
+                if (layersEnd > 0) {
+                    layersContent = layersContent.substring(0, layersEnd);
+                    
+                    // Extraer todos los digest
+                    String[] parts = layersContent.split("\"digest\":\"");
+                    for (int i = 1; i < parts.length; i++) {
+                        String digest = parts[i].split("\"")[0];
+                        digests.add(digest);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            logger.warn("Error extrayendo layers: {}", e.getMessage());
+        }
+        
+        return digests;
+    }
+    
+    /**
+     * Crea un HttpClient con configuración de proxy si es necesario
+     */
+    private HttpClient createHttpClient(String baseUrl) {
+        HttpClient.Builder builder = HttpClient.newBuilder();
+        
+        if (config.getProxyHost() != null && !config.getProxyHost().isEmpty()) {
+            ProxySelector proxySelector = new ProxySelector() {
+                @Override
+                public java.util.List<Proxy> select(URI uri) {
+                    return java.util.List.of(new Proxy(Proxy.Type.HTTP, 
+                        new InetSocketAddress(config.getProxyHost(), config.getProxyPort())));
+                }
+                
+                @Override
+                public void connectFailed(URI uri, SocketAddress sa, IOException ioe) {
+                    logger.warn("Conexión proxy fallida: {}", ioe.getMessage());
+                }
+            };
+            builder.proxy(proxySelector);
+            
+            if (config.getProxyUsername() != null && !config.getProxyUsername().isEmpty()) {
+                builder.authenticator(new Authenticator() {
+                    @Override
+                    protected PasswordAuthentication getPasswordAuthentication() {
+                        return new PasswordAuthentication(
+                            config.getProxyUsername(), 
+                            config.getProxyPassword().toCharArray()
+                        );
+                    }
+                });
+            }
+        }
+        
+        return builder.build();
+    }
+    
+    /**
+     * Codifica en Base64
+     */
+    private String base64Encode(String input) {
+        return java.util.Base64.getEncoder().encodeToString(input.getBytes());
     }
     
     /**

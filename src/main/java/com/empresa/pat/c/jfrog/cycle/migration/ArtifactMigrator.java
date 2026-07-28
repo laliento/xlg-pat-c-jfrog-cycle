@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 
 /**
  * Clase para migrar artefactos Maven desde JFrog on-premise a JFrog SaaS.
+ * Usa REST API directa de JFrog (compatible con todas las versiones).
  */
 public class ArtifactMigrator {
     
@@ -168,10 +169,10 @@ public class ArtifactMigrator {
             
             // Construir rutas
             String artifactPath = path + ".jar";
-            String artifactUrl = onPremiseUrl + "/artifactory/" + repository + "/" + artifactPath;
             
             // Descargar artefacto desde on-premise
-            Path downloadPath = downloadArtifact(artifactUrl, config.getOnPremiseUsername(), config.getOnPremiseApiKey());
+            Path downloadPath = downloadArtifact(onPremiseUrl, repository, artifactPath, 
+                config.getOnPremiseUsername(), config.getOnPremiseApiKey());
             
             if (downloadPath == null) {
                 logger.error("No se pudo descargar el artefacto: {}", artifactKey);
@@ -182,8 +183,8 @@ public class ArtifactMigrator {
             logger.info("Artefacto descargado localmente: {}", downloadPath);
             
             // Subir al SaaS
-            String saasArtifactUrl = config.getSaasUrl() + "/artifactory/" + repository + "/" + artifactPath;
-            boolean uploaded = uploadArtifact(saasArtifactUrl, downloadPath, config.getSaasUsername(), config.getSaasApiKey());
+            boolean uploaded = uploadArtifact(config.getSaasUrl(), repository, artifactPath, downloadPath,
+                config.getSaasUsername(), config.getSaasApiKey());
             
             if (!uploaded) {
                 logger.error("No se pudo subir el artefacto: {}", artifactKey);
@@ -207,10 +208,13 @@ public class ArtifactMigrator {
     }
     
     /**
-     * Descarga un artefacto usando HTTP con autenticación
+     * Descarga un artefacto usando REST API
      */
-    private Path downloadArtifact(String url, String username, String apiKey) throws IOException, InterruptedException {
+    private Path downloadArtifact(String baseUrl, String repository, String artifactPath, 
+                                  String username, String apiKey) throws IOException, InterruptedException {
         Path tempFile = Files.createTempFile("artifact-", ".jar");
+        
+        String url = String.format("%s/artifactory/%s/%s", baseUrl, repository, artifactPath);
         
         HttpClient client = createHttpClient();
         HttpRequest request = HttpRequest.newBuilder()
@@ -232,9 +236,12 @@ public class ArtifactMigrator {
     }
     
     /**
-     * Sube un artefacto usando HTTP con autenticación
+     * Sube un artefacto usando REST API
      */
-    private boolean uploadArtifact(String url, Path filePath, String username, String apiKey) throws IOException, InterruptedException {
+    private boolean uploadArtifact(String baseUrl, String repository, String artifactPath, Path filePath, 
+                                   String username, String apiKey) throws IOException, InterruptedException {
+        String url = String.format("%s/artifactory/%s/%s", baseUrl, repository, artifactPath);
+        
         HttpClient client = createHttpClient();
         
         byte[] content = Files.readAllBytes(filePath);
