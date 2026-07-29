@@ -171,8 +171,8 @@ public class ArtifactMigrator {
             String artifactPath = path + "." + extension;
             String artifactUrl = onPremiseUrl + "/artifactory/" + repository + "/" + artifactPath;
             
-            // Descargar artefacto desde on-premise
-            Path downloadPath = downloadArtifact(artifactUrl, config.getOnPremiseUsername(), config.getOnPremiseApiKey(), extension);
+            // Descargar artefacto desde on-premise (SIN proxy)
+            Path downloadPath = downloadArtifact(artifactUrl, config.getOnPremiseUsername(), config.getOnPremiseApiKey(), extension, false);
             
             if (downloadPath == null) {
                 logger.error("No se pudo descargar el artefacto: {}", artifactKey);
@@ -182,9 +182,9 @@ public class ArtifactMigrator {
             
             logger.info("Artefacto descargado localmente: {}", downloadPath);
             
-            // Subir al SaaS
+            // Subir al SaaS (CON proxy)
             String saasArtifactUrl = config.getSaasUrl() + "/artifactory/" + repository + "/" + artifactPath;
-            boolean uploaded = uploadArtifact(saasArtifactUrl, downloadPath, config.getSaasUsername(), config.getSaasApiKey(), extension);
+            boolean uploaded = uploadArtifact(saasArtifactUrl, downloadPath, config.getSaasUsername(), config.getSaasApiKey(), extension, true);
             
             if (!uploaded) {
                 logger.error("No se pudo subir el artefacto: {}", artifactKey);
@@ -210,10 +210,10 @@ public class ArtifactMigrator {
     /**
      * Descarga un artefacto usando HTTP con autenticación
      */
-    private Path downloadArtifact(String url, String username, String apiKey, String extension) throws IOException, InterruptedException {
+    private Path downloadArtifact(String url, String username, String apiKey, String extension, boolean useProxy) throws IOException, InterruptedException {
         Path tempFile = Files.createTempFile("artifact-", "." + extension);
         
-        HttpClient client = createHttpClient();
+        HttpClient client = createHttpClient(useProxy);
         HttpRequest request = HttpRequest.newBuilder()
             .GET()
             .uri(URI.create(url))
@@ -235,8 +235,8 @@ public class ArtifactMigrator {
     /**
      * Sube un artefacto usando HTTP con autenticación
      */
-    private boolean uploadArtifact(String url, Path filePath, String username, String apiKey, String extension) throws IOException, InterruptedException {
-        HttpClient client = createHttpClient();
+    private boolean uploadArtifact(String url, Path filePath, String username, String apiKey, String extension, boolean useProxy) throws IOException, InterruptedException {
+        HttpClient client = createHttpClient(useProxy);
         
         byte[] content = Files.readAllBytes(filePath);
         
@@ -288,12 +288,18 @@ public class ArtifactMigrator {
     }
     
     /**
-     * Crea un HttpClient con configuración de proxy si es necesario
+     * Crea un HttpClient con configuración de proxy según el parámetro useProxy
+     * useProxy = true  → usa proxy (para JFrog SaaS)
+     * useProxy = false → sin proxy (para JFrog On-Premise)
      */
-    private HttpClient createHttpClient() {
+    private HttpClient createHttpClient(boolean useProxy) {
         HttpClient.Builder builder = HttpClient.newBuilder();
         
-        if (config.getProxyHost() != null && !config.getProxyHost().isEmpty()) {
+        // Solo usar proxy si useProxy es true Y hay configuración de proxy
+        if (useProxy && config.getProxyHost() != null && !config.getProxyHost().isEmpty()) {
+            logger.info("Usando proxy para conexión: {}://{}:{}", 
+                config.getProxyHost(), config.getProxyPort());
+            
             ProxySelector proxySelector = new ProxySelector() {
                 @Override
                 public java.util.List<Proxy> select(URI uri) {
@@ -319,6 +325,8 @@ public class ArtifactMigrator {
                     }
                 });
             }
+        } else {
+            logger.debug("Conexión directa (sin proxy)");
         }
         
         return builder.build();

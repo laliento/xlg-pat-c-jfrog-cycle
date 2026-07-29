@@ -180,23 +180,24 @@ public class DockerImageMigrator {
             logger.info("Imagen origen: {}", sourceImage);
             logger.info("Imagen destino: {}", destImage);
             
-            // Configurar variables de entorno para el proxy
-            Map<String, String> env = System.getenv();
+            // Configurar variables de entorno para el proxy (SOLO para SaaS)
+            Map<String, String> envOnPremise = System.getenv();
+            Map<String, String> envSaaS = new HashMap<>(System.getenv());
             if (config.getProxyHost() != null && !config.getProxyHost().isEmpty()) {
-                env = new HashMap<>(env);
-                env.put("HTTP_PROXY", String.format("http://%s:%d", config.getProxyHost(), config.getProxyPort()));
-                env.put("HTTPS_PROXY", String.format("http://%s:%d", config.getProxyHost(), config.getProxyPort()));
+                envSaaS.put("HTTP_PROXY", String.format("http://%s:%d", config.getProxyHost(), config.getProxyPort()));
+                envSaaS.put("HTTPS_PROXY", String.format("http://%s:%d", config.getProxyHost(), config.getProxyPort()));
+                logger.info("Proxy configurado para conexiones a JFrog SaaS");
             }
             
-            // Login en JFrog on-premise
-            logger.info("Haciendo login en JFrog on-premise...");
+            // Login en JFrog on-premise (SIN proxy)
+            logger.info("Haciendo login en JFrog on-premise (sin proxy)...");
             String loginCmd = String.format("podman login -u %s -p %s %s",
                 config.getOnPremiseUsername(),
                 config.getOnPremiseApiKey(),
                 onPremiseUrl.replace("https://", "").replace("http://", ""));
             
-            ProcessBuilder loginBuilder = new ProcessBuilder("cmd", "/c", loginCmd);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
+            ProcessBuilder loginBuilder = new ProcessBuilder("sh", "-c", loginCmd);
+            for (Map.Entry<String, String> entry : envOnPremise.entrySet()) {
                 loginBuilder.environment().put(entry.getKey(), entry.getValue());
             }
             Process loginProcess = loginBuilder.start();
@@ -212,18 +213,18 @@ public class DockerImageMigrator {
                 progressMap.put(imageKey, -1);
                 return;
             }
-            logger.info("Login exitoso en JFrog on-premise");
+            logger.info("Login exitoso en JFrog on-premise (sin proxy)");
             
-            // Login en JFrog SaaS
-            logger.info("Haciendo login en JFrog SaaS...");
+            // Login en JFrog SaaS (CON proxy)
+            logger.info("Haciendo login en JFrog SaaS (con proxy)...");
             String saasUrlClean = config.getSaasUrl().replace("https://", "").replace("http://", "");
             String saasLoginCmd = String.format("podman login -u %s -p %s %s",
                 config.getSaasUsername(),
                 config.getSaasApiKey(),
                 saasUrlClean);
             
-            ProcessBuilder saasLoginBuilder = new ProcessBuilder("cmd", "/c", saasLoginCmd);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
+            ProcessBuilder saasLoginBuilder = new ProcessBuilder("sh", "-c", saasLoginCmd);
+            for (Map.Entry<String, String> entry : envSaaS.entrySet()) {
                 saasLoginBuilder.environment().put(entry.getKey(), entry.getValue());
             }
             Process saasLoginProcess = saasLoginBuilder.start();
@@ -234,12 +235,12 @@ public class DockerImageMigrator {
                 progressMap.put(imageKey, -1);
                 return;
             }
-            logger.info("Login exitoso en JFrog SaaS");
+            logger.info("Login exitoso en JFrog SaaS (con proxy)");
             
-            // Pull de la imagen desde on-premise
-            logger.info("Pull de la imagen: {}", sourceImage);
-            ProcessBuilder pullBuilder = new ProcessBuilder("cmd", "/c", "podman", "pull", sourceImage);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
+            // Pull de la imagen desde on-premise (SIN proxy)
+            logger.info("Pull de la imagen desde on-premise (sin proxy): {}", sourceImage);
+            ProcessBuilder pullBuilder = new ProcessBuilder("sh", "-c", "podman pull " + sourceImage);
+            for (Map.Entry<String, String> entry : envOnPremise.entrySet()) {
                 pullBuilder.environment().put(entry.getKey(), entry.getValue());
             }
             Process pullProcess = pullBuilder.start();
@@ -253,9 +254,9 @@ public class DockerImageMigrator {
             logger.info("Imagen descargada localmente: {}", sourceImage);
             
             // Tag para el destino
-            logger.info("Tagging para destino: {}", destImage);
-            ProcessBuilder tagBuilder = new ProcessBuilder("cmd", "/c", "podman", "tag", sourceImage, destImage);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
+            logger.info("Tagging para destino (sin proxy - operación local): {}", destImage);
+            ProcessBuilder tagBuilder = new ProcessBuilder("sh", "-c", "podman tag " + sourceImage + " " + destImage);
+            for (Map.Entry<String, String> entry : envOnPremise.entrySet()) {
                 tagBuilder.environment().put(entry.getKey(), entry.getValue());
             }
             Process tagProcess = tagBuilder.start();
@@ -268,10 +269,10 @@ public class DockerImageMigrator {
             }
             logger.info("Imagen tagged exitosamente");
             
-            // Push al JFrog SaaS
-            logger.info("Push al JFrog SaaS: {}", destImage);
-            ProcessBuilder pushBuilder = new ProcessBuilder("cmd", "/c", "podman", "push", destImage);
-            for (Map.Entry<String, String> entry : env.entrySet()) {
+            // Push al JFrog SaaS (CON proxy)
+            logger.info("Push al JFrog SaaS (con proxy): {}", destImage);
+            ProcessBuilder pushBuilder = new ProcessBuilder("sh", "-c", "podman push " + destImage);
+            for (Map.Entry<String, String> entry : envSaaS.entrySet()) {
                 pushBuilder.environment().put(entry.getKey(), entry.getValue());
             }
             Process pushProcess = pushBuilder.start();
@@ -287,16 +288,21 @@ public class DockerImageMigrator {
             // Marcar como completado
             progressMap.put(imageKey, 100);
             
-            // Limpiar imágenes locales para ahorrar espacio
-            logger.info("Eliminando imágenes locales...");
+            logger.info("Eliminando imágenes locales (sin proxy)...");
             
             // Eliminar imagen fuente
-            ProcessBuilder rmiSourceBuilder = new ProcessBuilder("cmd", "/c", "podman", "rmi", sourceImage);
+            ProcessBuilder rmiSourceBuilder = new ProcessBuilder("sh", "-c", "podman rmi " + sourceImage);
+            for (Map.Entry<String, String> entry : envOnPremise.entrySet()) {
+                rmiSourceBuilder.environment().put(entry.getKey(), entry.getValue());
+            }
             Process rmiSource = rmiSourceBuilder.start();
             rmiSource.waitFor();
             
             // Eliminar imagen destino (ya está subida)
-            ProcessBuilder rmiDestBuilder = new ProcessBuilder("cmd", "/c", "podman", "rmi", destImage);
+            ProcessBuilder rmiDestBuilder = new ProcessBuilder("sh", "-c", "podman rmi " + destImage);
+            for (Map.Entry<String, String> entry : envOnPremise.entrySet()) {
+                rmiDestBuilder.environment().put(entry.getKey(), entry.getValue());
+            }
             Process rmiDest = rmiDestBuilder.start();
             rmiDest.waitFor();
             
