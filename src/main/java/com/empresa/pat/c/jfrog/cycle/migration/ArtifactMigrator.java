@@ -160,18 +160,19 @@ public class ArtifactMigrator {
         String repository = record.get("repository");
         String path = record.get("path");
         String onPremiseUrl = record.get("onPremiseUrl");
+        String extension = record.get("extension");
         
         String artifactKey = groupId + ":" + artifactId + ":" + version;
         
         try {
-            logger.info("Procesando artefacto: {}", artifactKey);
+            logger.info("Procesando artefacto: {} (extension: {})", artifactKey, extension);
             
-            // Construir rutas
-            String artifactPath = path + ".jar";
+            // Construir rutas usando la extensión del CSV
+            String artifactPath = path + "." + extension;
             String artifactUrl = onPremiseUrl + "/artifactory/" + repository + "/" + artifactPath;
             
             // Descargar artefacto desde on-premise
-            Path downloadPath = downloadArtifact(artifactUrl, config.getOnPremiseUsername(), config.getOnPremiseApiKey());
+            Path downloadPath = downloadArtifact(artifactUrl, config.getOnPremiseUsername(), config.getOnPremiseApiKey(), extension);
             
             if (downloadPath == null) {
                 logger.error("No se pudo descargar el artefacto: {}", artifactKey);
@@ -183,7 +184,7 @@ public class ArtifactMigrator {
             
             // Subir al SaaS
             String saasArtifactUrl = config.getSaasUrl() + "/artifactory/" + repository + "/" + artifactPath;
-            boolean uploaded = uploadArtifact(saasArtifactUrl, downloadPath, config.getSaasUsername(), config.getSaasApiKey());
+            boolean uploaded = uploadArtifact(saasArtifactUrl, downloadPath, config.getSaasUsername(), config.getSaasApiKey(), extension);
             
             if (!uploaded) {
                 logger.error("No se pudo subir el artefacto: {}", artifactKey);
@@ -209,8 +210,8 @@ public class ArtifactMigrator {
     /**
      * Descarga un artefacto usando HTTP con autenticación
      */
-    private Path downloadArtifact(String url, String username, String apiKey) throws IOException, InterruptedException {
-        Path tempFile = Files.createTempFile("artifact-", ".jar");
+    private Path downloadArtifact(String url, String username, String apiKey, String extension) throws IOException, InterruptedException {
+        Path tempFile = Files.createTempFile("artifact-", "." + extension);
         
         HttpClient client = createHttpClient();
         HttpRequest request = HttpRequest.newBuilder()
@@ -234,15 +235,17 @@ public class ArtifactMigrator {
     /**
      * Sube un artefacto usando HTTP con autenticación
      */
-    private boolean uploadArtifact(String url, Path filePath, String username, String apiKey) throws IOException, InterruptedException {
+    private boolean uploadArtifact(String url, Path filePath, String username, String apiKey, String extension) throws IOException, InterruptedException {
         HttpClient client = createHttpClient();
         
         byte[] content = Files.readAllBytes(filePath);
         
+        String contentType = getContentTypeForExtension(extension);
+        
         HttpRequest request = HttpRequest.newBuilder()
             .uri(URI.create(url))
             .header("Authorization", "Basic " + base64Encode(username + ":" + apiKey))
-            .header("Content-Type", "application/java-archive")
+            .header("Content-Type", contentType)
             .PUT(HttpRequest.BodyPublishers.ofByteArray(content))
             .build();
         
@@ -253,6 +256,34 @@ public class ArtifactMigrator {
         } else {
             logger.error("Error subiendo artifacto. Status: {}", response.statusCode());
             return false;
+        }
+    }
+    
+    /**
+     * Obtiene el Content-Type apropiado según la extensión del archivo
+     */
+    private String getContentTypeForExtension(String extension) {
+        switch (extension.toLowerCase()) {
+            case "jar":
+                return "application/java-archive";
+            case "war":
+                return "application/java-archive";
+            case "ear":
+                return "application/ear";
+            case "zip":
+                return "application/zip";
+            case "tar":
+                return "application/x-tar";
+            case "gz":
+                return "application/gzip";
+            case "tar.gz":
+                return "application/x-gzip";
+            case "pom":
+                return "text/xml";
+            case "xml":
+                return "text/xml";
+            default:
+                return "application/octet-stream";
         }
     }
     
