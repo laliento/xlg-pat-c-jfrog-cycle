@@ -1,0 +1,68 @@
+name: "JFrog Migration Tool - Build & Deploy"
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch:  # Permitir ejecución manual
+
+# OBLIGATORIO: Permite al runner de GitHub generar y escribir el token OIDC
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-migrate:
+    runs-on: ubuntu-latest
+    
+    steps:
+      # 1. Descarga el código fuente del repositorio en el runner
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      # 2. Configura el entorno de Java 21 (Temurin / Eclipse)
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      # 3. Configura la CLI de JFrog utilizando OIDC
+      - name: Setup JFrog CLI with OIDC
+        uses: jfrog/setup-jfrog-cli@v4
+        env:
+          JF_URL: ${{ secrets.JF_URL }}
+        with:
+          oidc-provider-name: 'github-oidc-provider'
+
+      # 4. Configura el mapeo de Maven con JFrog
+      - name: Configure Maven repositories in JFrog CLI
+        run: |
+          jf mvn-config --repo-resolve=libs-release --repo-deploy=libs-release-local
+
+      # 5. Compila el proyecto con Maven
+      - name: Build Project with Maven
+        run: |
+          jf mvn clean package -DskipTests
+
+      # 6. Sube los artefactos JAR a JFrog Artifactory
+      - name: Upload JAR Artifacts to JFrog Artifactory
+        run: |
+          jf rt upload "target/*.jar" libs-release-local/
+
+      # 7. Sube los CSV de configuración a JFrog Artifactory (para referencia)
+      - name: Upload CSV Configuration Files
+        run: |
+          jf rt upload "src/main/resources/*.csv" libs-release-local/config/
+
+      # 8. Recopila información del build
+      - name: Collect Build Info
+        run: |
+          jf rt build-collect-env
+          jf rt build-add-git
+
+      # 9. Publica la información del build en JFrog Artifactory
+      - name: Publish Build Info
+        run: |
+          jf rt build-publish
